@@ -6,6 +6,8 @@ files["TankService"] = {
         "IsInGroup", "LFGListingFrame", "LFGParentFrame", "LFGVanilla_ShowFrame", "LFGUtil_GetFilteredActivities",
         "LFGListingActivityView_OnPlayStyleSelectedInternal", "LFGListingActivityView_UpdateActivities",
         "UIPanelInputScrollFrame_OnLoad", "CreateFrame", "GameTooltip", "InCombatLockdown", "UIParent",
+        "Enum", "Minimap", "GetCursorPosition", "UnitLevel", "GetCVarBool",
+        "GameFontHighlight", "GameFontNormal", "GameFontHighlightLarge",
     },
-    globals = { "TankServiceDB", "SLASH_TANKSERVICE1", "SlashCmdList" },
+    globals = { "TankServiceDB", "SLASH_TANKSERVICE1", "SlashCmdList", "UISpecialFrames" },
 }

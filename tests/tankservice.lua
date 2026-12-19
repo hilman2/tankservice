@@ -3,7 +3,16 @@ local function noop() end
 local function newClient(saved)
     local c = { calls = 0, forbidden = 0, widgets = {}, authenticated = true }
     local env = setmetatable({
-        UIParent = {}, SlashCmdList = {}, TankServiceDB = saved,
+        UISpecialFrames = {}, SlashCmdList = {}, TankServiceDB = saved,
+        GameFontHighlight = {}, GameFontHighlightLarge = {}, GameFontNormal = {},
+        Enum = { LFGEntryGeneralPlaystyle = { Learning = 1, FunRelaxed = 2, FunSerious = 3, Expert = 4 } },
+        GetCursorPosition = function() return 145, 100 end,
+        UnitLevel = function() return c.level or 60 end,
+        GetCVarBool = function(name)
+            assert(name == "disableSuggestedLevelActivityFilter")
+            return c.ignoreLevel
+        end,
+        GameTooltip = { Hide = noop, SetOwner = noop, SetText = noop, AddLine = noop, Show = noop },
         Constants = { LFGConstsExposed = { GROUP_FINDER_MAX_ACTIVITY_CAPACITY = 3 } },
         InCombatLockdown = function() return c.combat end,
         IsInGroup = function() return c.grouped end,
@@ -20,38 +29,80 @@ local function newClient(saved)
     env.C_ChatInfo = { SendChatMessage = forbidden }
     local frame = {}
     for method in string.gmatch([[
-        SetSize SetPoint ClearAllPoints SetFrameStrata SetClampedToScreen SetMovable EnableMouse
+        ClearAllPoints SetFrameStrata SetClampedToScreen SetMovable EnableMouse
         RegisterForDrag StartMoving StopMovingOrSizing SetBackdrop SetBackdropColor SetBackdropBorderColor
-        SetWidth SetJustifyH SetColorTexture SetMaxLines SetCursorPosition SetTextColor
+        SetJustifyH SetColorTexture SetMaxLines SetCursorPosition SetTextColor SetFontObject
+        SetAutoFocus SetTexture SetAlpha SetHighlightFontObject SetNormalFontObject SetFrameLevel
+        RegisterForClicks SetHighlightTexture
     ]], "%S+") do frame[method] = noop end
-    function env.CreateFrame(kind, name, _, template)
-        local f = setmetatable({ scripts = {}, visible = true, kind = kind }, { __index = frame })
+    function env.CreateFrame(kind, name, parent, template)
+        local f = setmetatable({
+            scripts = {}, events = {}, visible = true, kind = kind, parent = parent, text = "",
+        }, { __index = frame })
         c.widgets[#c.widgets + 1] = f
         if name then env[name] = f end
         if template == "UIPanelInputScrollFrameTemplate" then
-            f.EditBox = env.CreateFrame("EditBox")
+            f.EditBox = env.CreateFrame("EditBox", nil, f)
             if name == "TankServiceTemplate" then c.note = f.EditBox end
             if name == "TankServiceParty" then c.party = f.EditBox end
+        elseif template == "UIPanelScrollFrameTemplate" then
+            f.ScrollBar = env.CreateFrame("Slider", nil, f)
         end
         return f
     end
     function frame:SetScript(name, fn) self.scripts[name] = fn end
-    frame.HookScript = frame.SetScript
+    function frame:HookScript(name, fn)
+        local previous = self.scripts[name]
+        self.scripts[name] = function(...)
+            if previous then previous(...) end
+            fn(...)
+        end
+    end
     function frame:fire(script, ...)
         if self.scripts[script] then self.scripts[script](self, ...) end
     end
+    function frame:RegisterEvent(event) self.events[event] = true end
+    function c.event(event, ...)
+        for _, widget in ipairs(c.widgets) do
+            if widget.events[event] then widget:fire("OnEvent", event, ...) end
+        end
+    end
     function frame:GetText() return self.text end
+    function frame:GetNumLetters() return #self.text end
+    function frame:SetMaxLetters(max) self.limit = max end
     function frame:SetText(text, user)
-        self.text = text
+        self.text = self.limit and text:sub(1, self.limit) or text
+        if self.caption then self.caption:SetText(self.text) end
         self:fire("OnTextChanged", user or false)
     end
+    function frame:SetFontString(caption) self.caption = caption end
+    function frame:SetPoint(point, anchor, relative, x, y)
+        assert(anchor and relative and point)
+        self.anchor, self.x, self.y = anchor, x, y
+    end
+    function frame:SetSize(width, height) self.width, self.height = width, height end
+    function frame:GetWidth() return self.width end
+    function frame:GetHeight() return self.height end
+    function frame:SetHeight(h) self.height = h end
+    function frame:SetWidth(w) self.width = w end
+    function frame:SetScale(scale) self.scale = scale end
+    function frame.GetFrameLevel() return 1 end
+    function frame.GetEffectiveScale() return 1 end
+    function frame.GetCenter() return 100, 100 end
+    function frame:SetScrollChild(child) self.scrollChild = child end
+    function frame:SetValue(value) self.value = value end
+    function frame:GetHighlightTexture() return self end
     function frame:Show() self.visible = true end
     function frame:Hide() self.visible = false self:fire("OnHide") end
-    function frame:IsVisible() return self.visible end
-    frame.IsShown = frame.IsVisible
+    function frame:IsVisible() return self.visible and (not self.parent or self.parent:IsVisible()) end
+    function frame:IsShown() return self.visible end
     function frame:SetShown(value) self.visible = value end
-    function frame.CreateFontString() return env.CreateFrame("FontString") end
-    function frame.CreateTexture() return env.CreateFrame("Texture") end
+    function frame:CreateFontString() return env.CreateFrame("FontString", nil, self) end
+    function frame:CreateTexture() return env.CreateFrame("Texture", nil, self) end
+    env.UIParent = env.CreateFrame("Frame")
+    env.UIParent:SetSize(1366, 768)
+    env.Minimap = env.CreateFrame("Frame", nil, env.UIParent)
+    env.Minimap:SetSize(140, 140)
     function frame:SetFocus() self.focus = true end
     function frame:ClearFocus() self.focus = false self.selection = nil end
     function frame:ClearHighlightText() self.selection = nil end
@@ -61,12 +112,25 @@ local function newClient(saved)
     end
     function env.UIPanelInputScrollFrame_OnLoad(box)
         assert(box.maxLetters == 255)
+        box.EditBox:SetMaxLetters(box.maxLetters)
     end
     local names = { [21] = "Scholomance", [22] = "Stratholme", [23] = "BRD", [24] = "Zul'Farrak" }
+    c.names = names
     env.C_LFGList = {
+        GetAvailableActivities = function(category)
+            assert(category == 2)
+            if c.cold then return {} end
+            local ids = {}
+            for id in pairs(names) do ids[#ids + 1] = id end
+            return ids
+        end,
+        RequestAvailableActivities = function() c.requests = (c.requests or 0) + 1 end,
         HasActiveEntryInfo = function() return c.active end,
         GetActivityInfoTable = function(id)
-            if names[id] then return { fullName = names[id] } end
+            if names[id] then
+                return { fullName = names[id], shortName = id == 22 and "Strat" or "",
+                    minLevelSuggestion = 55, maxLevelSuggestion = 60 }
+            end
         end,
         IsPlayerAuthenticatedForLFG = function(category) assert(category == 2) return c.authenticated end,
         CreateListing = forbidden, UpdateListing = forbidden, RemoveListing = forbidden,
@@ -115,7 +179,8 @@ local function newClient(saved)
     end
     function c.click(label)
         for _, w in ipairs(c.widgets) do
-            if w.kind == "Button" and w.text and w.text:find(label, 1, true) then
+            if w.kind == "Button" and w:IsVisible() and
+                (w.text == label or (w.title and w.title:GetText() == label)) then
                 w:fire("OnClick")
                 return
             end
@@ -124,7 +189,7 @@ local function newClient(saved)
     end
     function c.sees(text)
         for _, w in ipairs(c.widgets) do
-            if w.kind == "FontString" and w.text:find(text, 1, true) then return true end
+            if w.kind == "FontString" and w:IsVisible() and w.text:find(text, 1, true) then return true end
         end
         return false
     end
@@ -135,16 +200,23 @@ local function newClient(saved)
             setfenv(chunk, env)("TankService", addon)
         end
     end
+    c.event("PLAYER_LOGIN")
     c.command = env.SlashCmdList.TANKSERVICE
+    function c.openFinder()
+        env.GroupFinderVanillaStyle_LoadUI()
+        env.LFGVanilla_ShowFrame(1)
+        form:SetCategorySelection(2)
+    end
     return c
 end
 
 local function savedClient()
     local c = newClient()
     c.command("")
+    c.openFinder()
     c.form.activities[21], c.form.activities[23] = true, true
     c.form.ActivityView.generalPlaystyle = 3
-    c.click("Save selection")
+    c.click("Import from Group Finder")
     assert(c.sees("Scholomance") and c.sees("BRD"))
     return c
 end
@@ -222,6 +294,7 @@ test("An existing character keeps old notes and deliberately empty messages", fu
     assert(c.party.selection:find("rolls Need") and c.note.text == "My old note")
     c.command("2")
     assert(c.form.activities[21] and c.form.activities[22] and c.form.ActivityView.generalPlaystyle == 3)
+    c.click("Edit profiles")
     c.click("Profile 1")
     assert(c.party.text == "" and c.note.text == "")
     c.click("Select message")
@@ -240,6 +313,7 @@ end)
 test("Preparing a saved profile replaces the old selection and restores tank and playstyle", function()
     local c = newClient(savedClient().env.TankServiceDB)
     c.command("")
+    c.openFinder()
     c.form.activities[22] = true
     c.click("Prepare as tank")
     local a = c.form.activities
@@ -254,7 +328,7 @@ test("The numbered shortcut opens a fresh listing and applies just that profile"
     c.click("Profile 2")
     c.form:SetAllActivities(false, true)
     c.form.activities[24] = true
-    c.click("Save selection")
+    c.click("Import from Group Finder")
     local fresh = newClient(c.env.TankServiceDB)
     fresh.command("2")
     assert(fresh.form.activities[24] and not fresh.form.activities[23])
@@ -277,10 +351,10 @@ end)
 test("An empty or oversized selection does not erase the saved one", function()
     local c = savedClient()
     c.form:SetAllActivities(false, true)
-    c.click("Save selection")
+    c.click("Import from Group Finder")
     assert(c.sees("at least one"))
     c.form:SetAllActivities(true, true)
-    c.click("Save selection")
+    c.click("Import from Group Finder")
     assert(c.sees("Too many"))
     c.click("Prepare as tank")
     assert(c.form.activities[21] and not c.form.activities[22] and c.form.activities[23])
@@ -327,5 +401,162 @@ for _, state in ipairs({ "active", "grouped", "combat", "blocked" }) do
         return c
     end)
 end
+
+test("Minimap clicks open a standalone editor and select party text during combat", function()
+    local c = newClient()
+    local button = c.env.TankServiceMinimapButton
+    assert(button and button:IsVisible() and not c.env.TankServiceFrame)
+    button:fire("OnClick", "LeftButton")
+    assert(c.env.TankServiceFrame:IsVisible() and not c.open and c.calls == 0)
+    assert(c.sees("Dungeons") and c.sees("55-60") and c.sees("0 / 3 selected"))
+    assert(c.env.UISpecialFrames[1] == "TankServiceFrame")
+    c.party:SetText("Loot rules", true)
+    button:fire("OnClick", "LeftButton")
+    assert(not c.env.TankServiceFrame:IsVisible())
+    c.grouped, c.combat = true, true
+    button:fire("OnClick", "RightButton")
+    assert(c.party.selection == "Loot rules" and not c.open and c.calls == 0)
+    return c
+end)
+
+test("Dragging the minimap button remembers its position across logins", function()
+    local c = newClient()
+    local b = c.env.TankServiceMinimapButton
+    local x = b.x
+    b:fire("OnDragStart")
+    b:fire("OnUpdate")
+    b:fire("OnDragStop")
+    assert(x ~= b.x and not b.scripts.OnUpdate)
+    local fresh = newClient(c.env.TankServiceDB)
+    assert(fresh.env.TankServiceMinimapButton.x == b.x and fresh.env.TankServiceMinimapButton.y == b.y)
+    return fresh
+end)
+
+test("Search, choose, rename and prepare a profile without a pre-existing Blizzard draft", function()
+    local c = newClient()
+    c.command("")
+    c.env.TankServiceProfileName:SetText("Full runs", true)
+    c.env.TankServiceSearch:SetText("  sCHo  ", true)
+    assert(c.sees("Scholomance") and not c.sees("BRD"))
+    c.click("Scholomance")
+    c.click("X")
+    c.click("BRD")
+    c.click("Relaxed")
+    c.click("Selected")
+    assert(c.sees("2 / 3 selected") and not c.sees("Stratholme") and c.sees("BRD"))
+    c.click("Profile 2")
+    assert(c.sees("0 / 3 selected") and c.sees("Stratholme"))
+    c.click("Expert")
+    c.click("Stratholme")
+    c.click("Full runs")
+    assert(not c.open and c.calls == 0 and c.sees("2 / 3 selected"))
+    local fresh = newClient(c.env.TankServiceDB)
+    fresh.command("")
+    assert(fresh.env.TankServiceProfileName.text == "Full runs" and not fresh.open)
+    fresh.click("Prepare as tank")
+    assert(fresh.open and fresh.roles.tank and fresh.form.ActivityView.generalPlaystyle == 2)
+    assert(fresh.form.activities[21] and fresh.form.activities[23] and not fresh.form.activities[22])
+    assert(fresh.env.TankServiceFrame.anchor == fresh.form and not fresh.env.TankServiceSearch:IsVisible())
+    assert(fresh.sees("BRD") and fresh.note:IsVisible() and fresh.sees("Edit profiles"))
+    fresh.click("Edit profiles")
+    assert(fresh.env.TankServiceFrame.anchor == fresh.env.UIParent and fresh.env.TankServiceSearch:IsVisible())
+    fresh.click("Profile 2")
+    fresh.click("Prepare as tank")
+    assert(fresh.form.ActivityView.generalPlaystyle == 4 and fresh.form.activities[22])
+    return fresh
+end)
+
+test("Selection limits, deselection and clear apply to the active profile only", function()
+    local c = newClient()
+    c.command("")
+    c.click("Prepare as tank")
+    assert(not c.open and c.calls == 0 and c.sees("at least one dungeon"))
+    c.click("Scholomance")
+    c.click("Stratholme")
+    c.click("BRD")
+    c.click("Zul'Farrak")
+    assert(c.sees("allows up to 3") and #c.env.TankServiceDB.profiles[1].ids == 3)
+    c.click("Selected")
+    c.click("BRD")
+    assert(c.sees("2 / 3 selected") and not c.sees("BRD") and not c.sees("Zul'Farrak"))
+    c.click("Profile 2")
+    c.click("Zul'Farrak")
+    c.click("Profile 1")
+    c.click("Clear selection")
+    assert(c.sees("0 / 3 selected") and c.party.text:find("rolls Need") and c.note.text:find("blues"))
+    c.click("Profile 2")
+    assert(c.sees("1 / 3 selected") and not c.open)
+    return c
+end)
+
+test("Catalog events refresh once without losing search, text or saved selections", function()
+    local c = newClient({ profiles = { { ids = { 21, 500 }, text = "Tank" } } })
+    c.cold = true
+    c.command("text")
+    assert(c.note.selection == "Tank" and c.requests == 1 and c.sees("Dungeon 500"))
+    c.env.TankServiceSearch:SetText("[", true)
+    c.event("LFG_LIST_AVAILABILITY_UPDATE")
+    assert(c.requests == 1 and c.sees("Waiting for the dungeon list"))
+    c.cold = false
+    c.event("LFG_LIST_AVAILABILITY_UPDATE")
+    assert(c.requests == 1 and c.sees("No matches") and not c.sees("BRD"))
+    c.click("X")
+    assert(c.sees("BRD") and c.sees("Missing"))
+    c.click("Dungeon 500")
+    assert(c.sees("1 / 3 selected") and not c.sees("Missing") and c.note.text == "Tank")
+    return c
+end)
+
+test("A long list scrolls and reuses rows while a smaller screen scales the frame", function()
+    local c = newClient()
+    c.env.UIParent:SetSize(720, 520)
+    for i = 30, 70 do c.names[i] = "Dungeon " .. i end
+    c.command("")
+    local frame = c.env.TankServiceFrame
+    local scroll = c.env.TankServiceDungeonList
+    assert(frame.scale * frame.width <= 720 and frame.scale * frame.height <= 520)
+    assert(scroll.scrollChild.height > scroll.height)
+    local n = #c.widgets
+    scroll.ScrollBar:SetValue(50)
+    c.env.TankServiceSearch:SetText("Dungeon 70", true)
+    assert(scroll.ScrollBar.value == 0 and scroll.scrollChild.height == scroll.height)
+    c.click("Dungeon 70")
+    c.click("X")
+    assert(#c.widgets == n and c.env.TankServiceDB.profiles[1].ids[1] == 70)
+    return c
+end)
+
+test("The browser warns about level filters and follows changes without editing the player setting", function()
+    local c = newClient()
+    c.level = 40
+    c.command("")
+    c.click("Scholomance")
+    assert(c.sees("Ignore suggested levels") and not c.open)
+    c.ignoreLevel = true
+    c.event("CVAR_UPDATE", "disableSuggestedLevelActivityFilter")
+    c.click("BRD")
+    assert(c.sees("Dungeon saved") and c.sees("2 / 3 selected"))
+    return c
+end)
+
+test("Copying with an empty catalog does not request a reset of an existing draft", function()
+    local c = newClient()
+    c.openFinder()
+    c.form.activities[21] = true
+    c.cold = true
+    c.command("party")
+    assert(c.party.selection and c.form.activities[21] and not c.requests)
+    return c
+end)
+
+test("An unset playstyle prompts for a choice instead of reusing the previous profile's style", function()
+    local c = savedClient()
+    c.click("Profile 3")
+    c.click("BRD")
+    c.click("Prepare as tank")
+    assert(c.form.activities[23] and not c.form.ActivityView.generalPlaystyle)
+    assert(c.sees("Choose a playstyle"))
+    return c
+end)
 
 print(count .. " TankService tests passed")

@@ -6,7 +6,7 @@ local function canPrepare()
         return nil, "Open Group Finder after combat. You can still copy your messages."
     end
     if IsInGroup() then
-        return nil, "You're already in a group. Use Select message to copy your loot terms."
+        return nil, "You're already in a group. You can still copy your party message."
     end
     if C_LFGList.HasActiveEntryInfo() then
         return nil, "You're already listed. Remove your listing in Group Finder before preparing another one."
@@ -63,7 +63,7 @@ function TS.capture(profile)
     table.sort(ids)
     profile.ids = ids
     profile.playstyle = form.ActivityView.generalPlaystyle
-    return true, "Selection saved. Click Prepare as tank to apply this profile."
+    return true, "Imported dungeons and playstyle from Group Finder."
 end
 
 function TS.dungeonName(id)
@@ -74,11 +74,11 @@ function TS.dungeonName(id)
 end
 
 function TS.prepare(profile)
+    local ids = profile.ids
+    if #ids == 0 then return nil, "Select at least one dungeon to prepare a listing." end
+    if tooMany(ids) then return nil, "Remove some dungeons to fit the listing limit." end
     local form, reason = TS.openDungeons()
     if not form then return nil, reason end
-    local ids = profile.ids
-    if #ids == 0 then return nil, "Select your dungeons and save the selection first." end
-    if tooMany(ids) then return nil, "Save a smaller selection of dungeons." end
 
     -- The level filter can change between runs. Never apply only part of a profile.
     for _, id in ipairs(ids) do
@@ -95,7 +95,7 @@ function TS.prepare(profile)
     for _, id in ipairs(ids) do form:SetActivity(id, true, false, true) end
 
     local view = form.ActivityView
-    if profile.playstyle and view.PlayStyleDropdown then
+    if view.PlayStyleDropdown then
         LFGListingActivityView_OnPlayStyleSelectedInternal(view, profile.playstyle)
         view.PlayStyleDropdown:GenerateMenu()
     end
@@ -110,4 +110,27 @@ function TS.prepare(profile)
         return true, "Choose a playstyle, type your note and confirm in Group Finder."
     end
     return true, "Tank role and dungeons ready. Type your note and confirm in Group Finder."
+end
+
+function TS.catalog()
+    local dungeons = {}
+    local ids = C_LFGList.GetAvailableActivities(DUNGEONS)
+    local levelFilter = not GetCVarBool("disableSuggestedLevelActivityFilter")
+    local playerLevel = UnitLevel("player")
+    for _, id in ipairs(ids or {}) do
+        local ok, info = pcall(C_LFGList.GetActivityInfoTable, id)
+        if ok and info and info.fullName and info.fullName ~= "" then
+            local low, high = info.minLevelSuggestion or 0, info.maxLevelSuggestion or 0
+            local level = ""
+            if low > 0 then
+                level = high > low and (low .. "-" .. high) or (low .. "+")
+            end
+            local outside = low > playerLevel or (high > 0 and high < playerLevel)
+            dungeons[id] = {
+                id = id, name = info.fullName, short = info.shortName, level = level,
+                filtered = levelFilter and outside,
+            }
+        end
+    end
+    return dungeons
 end
