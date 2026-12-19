@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: TankService
+## Notes: Save dungeon selections, Group Finder notes and party messages for tank runs. /tankservice
+## Version: 0.2.0
+## Author: hilman2
+## IconTexture: Interface\Icons\Ability_Warrior_DefensiveStance
+## SavedVariablesPerCharacter: TankServiceDB
+
+Listing.lua
+Window.lua
